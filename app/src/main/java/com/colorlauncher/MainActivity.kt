@@ -121,7 +121,7 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
         t = 0f
     }
 
-    override fun onDraw(canvas: Canvas) {
+        override fun onDraw(canvas: Canvas) {
         val tt = t.coerceIn(0f, 1f)
         val w = width.toFloat()
         val h = height.toFloat()
@@ -133,9 +133,9 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
         )
         sheet.color = color
         sheet.alpha = (minOf(1f, tt * 6f) * 255).toInt()
-        val base = iconCorner + (screenCorner - iconCorner) * minOf(1f, tt * 1.5f)
-        val flat = ((tt - 0.9f) / 0.1f).coerceIn(0f, 1f)
-        val rad = base * (1f - flat)
+        val corner = 28f * resources.displayMetrics.density
+        val flat = ((tt - 0.95f) / 0.05f).coerceIn(0f, 1f)
+        val rad = corner * (1f - flat)
         canvas.drawRoundRect(cur, rad, rad, sheet)
         val bmp = icon ?: return
         val half = from.width() / 2f
