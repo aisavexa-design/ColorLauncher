@@ -277,12 +277,17 @@ class MainActivity : Activity(), GestureRoot.Host {
         drawerView.setStyle(IconStyle(size, shape, true, gapH, gapV))
     }
 
-    private fun loadWallpaper() {
+        private fun loadWallpaper() {
         try {
             val wm = WallpaperManager.getInstance(this)
-            val d = wm.drawable ?: return
+            val d = wm.drawable
+            if (d == null) {
+                Toast.makeText(this, "Wallpaper null hai", Toast.LENGTH_LONG).show()
+                return
+            }
             wallpaperView.setImageDrawable(d)
         } catch (e: Exception) {
+            Toast.makeText(this, "Wallpaper error: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
         }
     }
 
