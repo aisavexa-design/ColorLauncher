@@ -9,7 +9,6 @@ import android.app.ActivityOptions
 import android.app.Dialog
 import android.app.WallpaperManager
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -56,7 +55,7 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 /** App ka data. */
 class AppItem(val label: String, val key: String, val intent: Intent, val icon: Bitmap)
 
-/** Icon ka look. AppAdapter, HomeScreen, DrawerView, CategoryDrawer sab ise use karte hain. */
+/** Icon ka look. AppAdapter, DrawerView sab ise use karte hain. */
 data class IconStyle(val sizeDp: Int, val shape: Int, val labels: Boolean, val gapH: Int, val gapV: Int)
 
 /** App open animation: icon se rounded sheet expand hoti hai. */
@@ -262,7 +261,7 @@ class MainActivity : Activity(), GestureRoot.Host {
         loadApps()
     }
 
-    /** Settings ki values apply karo. */
+    /** Settings ki values apply karo. Labels ab sirf "icon_label" key se control hote hain. */
     private fun applyPrefs() {
         val s = getSharedPreferences("settings", MODE_PRIVATE)
         val size = s.getInt("icon_size", 56)
@@ -274,10 +273,10 @@ class MainActivity : Activity(), GestureRoot.Host {
         iconBlurOn = s.getBoolean("icon_blur", false)
         homeAdapter.applyStyle(IconStyle(size, shape, labels, gapH, gapV))
         dockAdapter.applyStyle(IconStyle(dockDp, shape, false, gapH, gapV))
-        drawerView.setStyle(IconStyle(size, shape, true, gapH, gapV))
+        drawerView.setStyle(IconStyle(size, shape, labels, gapH, gapV))
     }
 
-            private fun loadWallpaper() {
+    private fun loadWallpaper() {
         try {
             val wm = WallpaperManager.getInstance(this)
             val d = wm.drawable
@@ -291,7 +290,6 @@ class MainActivity : Activity(), GestureRoot.Host {
             Toast.makeText(this, "Wallpaper error: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
         }
     }
-        
 
     private fun setupWindow() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -523,13 +521,30 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
     }
 
+    /** Wapas aane par stage fade-in ke saath normal hota hai (close_anim on ho to). */
     private fun resetLaunch() {
         pendingReturn = false
         launchAnim?.cancel()
-        applyDepth(0f)
         overlay.t = 0f
         overlay.visibility = View.GONE
         stage.setLayerType(View.LAYER_TYPE_NONE, null)
+        val s = getSharedPreferences("settings", MODE_PRIVATE)
+        val closeMs = s.getInt("close_anim_ms", 320).toLong()
+        if (s.getBoolean("close_anim", true)) {
+            applyDepth(0.6f)
+            stage.alpha = 0f
+            stage.animate().cancel()
+            stage.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(closeMs)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+            depth = 0f
+        } else {
+            applyDepth(0f)
+        }
     }
 
     private fun animateLaunch(to: Float, duration: Long, onEnd: (() -> Unit)? = null) {
