@@ -12,7 +12,6 @@ import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 
 private const val AA_TAG = "CL"
@@ -26,13 +25,14 @@ class AppAdapter(
 ) : RecyclerView.Adapter<AppAdapter.VH>() {
 
     private var items: List<AppItem?> = emptyList()
-    private var style = IconStyle(60, 0, true, 8, 12)
+    private var style = IconStyle(56, 0, true, 6, 0)
 
     init {
         setHasStableIds(true)
     }
 
-    class VH(val root: LinearLayout, val icon: ShapeIcon, val label: TextView) : RecyclerView.ViewHolder(root)
+    class VH(val root: LinearLayout, val icon: ImageView, val label: TextView) :
+        RecyclerView.ViewHolder(root)
 
     fun submit(list: List<AppItem?>) {
         items = list.toList()
@@ -40,19 +40,7 @@ class AppAdapter(
     }
 
     fun submitDiff(list: List<AppItem?>) {
-        val old = items
-        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-            override fun getOldListSize() = old.size
-            override fun getNewListSize() = list.size
-            override fun areItemsTheSame(o: Int, n: Int) = old[o]?.key == list[n]?.key
-            override fun areContentsTheSame(o: Int, n: Int): Boolean {
-                val a = old[o]
-                val b = list[n]
-                return a?.key == b?.key && a?.label == b?.label && a?.icon === b?.icon
-            }
-        })
-        items = list.toList()
-        diff.dispatchUpdatesTo(this)
+        submit(list)
     }
 
     fun applyStyle(s: IconStyle) {
@@ -70,7 +58,7 @@ class AppAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val ctx = parent.context
         val d = ctx.resources.displayMetrics.density
-        val icon = ShapeIcon(ctx).apply {
+        val icon = ImageView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams((56 * d).toInt(), (56 * d).toInt())
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
@@ -94,16 +82,11 @@ class AppAdapter(
 
     override fun onBindViewHolder(h: VH, position: Int) {
         try {
-            // Har bind par purana offset/scale saaf: stretch ya intro animation ka asar na rahe
             h.root.translationY = 0f
             h.root.translationX = 0f
             h.root.scaleX = 1f
             h.root.scaleY = 1f
             h.root.alpha = 1f
-            h.icon.translationY = 0f
-            h.icon.scaleX = 1f
-            h.icon.scaleY = 1f
-            h.icon.alpha = 1f
 
             val d = h.root.resources.displayMetrics.density
             val px = (style.sizeDp * d).toInt()
@@ -113,7 +96,6 @@ class AppAdapter(
                 lp.height = px
                 h.icon.layoutParams = lp
             }
-            h.icon.shape = style.shape
 
             val item = items.getOrNull(position)
             if (item == null) {
@@ -122,6 +104,7 @@ class AppAdapter(
                 h.label.visibility = View.GONE
                 h.root.setPadding(0, (8 * d).toInt(), 0, (8 * d).toInt())
                 h.root.setOnClickListener(null)
+                h.root.setOnLongClickListener(null)
                 h.root.setOnTouchListener(null)
                 return
             }
@@ -138,6 +121,13 @@ class AppAdapter(
             h.root.setPadding(0, (vPad * d).toInt(), 0, (vPad * d).toInt())
 
             h.root.setOnClickListener { onClick(h.icon, item) }
+            h.root.setOnLongClickListener {
+                val l = onLong
+                if (l != null) {
+                    l(item)
+                    true
+                } else false
+            }
             h.root.setOnTouchListener { _, e ->
                 when (e.action) {
                     MotionEvent.ACTION_DOWN ->
