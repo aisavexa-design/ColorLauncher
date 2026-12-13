@@ -33,6 +33,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -57,7 +58,7 @@ import kotlin.math.abs
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
-/** App ka data. (Ye file mein hi rahega, alag file nahi.) */
+/** App ka data. */
 class AppItem(val label: String, val key: String, val intent: Intent, val icon: Bitmap)
 
 /** Icon ka look. AppAdapter.kt, HomeScreen.kt, DrawerView.kt, CategoryDrawer.kt sab ise use karte hain. */
@@ -167,6 +168,7 @@ class MainActivity : Activity(), GestureRoot.Host {
     private var gapV = 0
     private var dockDp = 56
     private val emphasized = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+    private val openInterp = DecelerateInterpolator(1.2f)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -306,11 +308,12 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
         drawer.addView(header, FrameLayout.LayoutParams(MATCH, dp(56), Gravity.TOP))
 
+        // Wallpaper ab poori screen par, root ke andar sabse neeche (koi translation nahi).
         stage = FrameLayout(this)
-        stage.addView(wallpaperView, MATCH, MATCH)
         stage.addView(home, MATCH, MATCH)
         stage.addView(drawer, MATCH, MATCH)
         root = GestureRoot(this, this)
+        root.addView(wallpaperView, MATCH, MATCH)
         root.addView(stage, MATCH, MATCH)
 
         overlay = LaunchOverlay(this).apply {
@@ -338,7 +341,7 @@ class MainActivity : Activity(), GestureRoot.Host {
     /** SettingsActivity ki values yahan apply hoti hain. */
     private fun applyPrefs() {
         val s = getSharedPreferences("settings", MODE_PRIVATE)
-        val size = s.getInt("icon_size", 63)
+        val size = s.getInt("icon_size", 56)
         val shape = s.getInt("icon_shape", 0)
         val labels = s.getBoolean("icon_label", false)
         gapH = s.getInt("gap_h", 6)
@@ -358,10 +361,6 @@ class MainActivity : Activity(), GestureRoot.Host {
             wallpaperView.setImageDrawable(d)
         } catch (e: Exception) {
         }
-    }
-
-    private fun applyParallax(p: Float) {
-        wallpaperView.translationX = -p * root.width * 0.15f
     }
 
     private fun setupWindow() {
@@ -421,7 +420,7 @@ class MainActivity : Activity(), GestureRoot.Host {
     private fun loadApps() {
         bg.execute {
             val pm = packageManager
-            val sizePx = dp(getSharedPreferences("settings", MODE_PRIVATE).getInt("icon_size", 63))
+            val sizePx = dp(getSharedPreferences("settings", MODE_PRIVATE).getInt("icon_size", 56))
             val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val apps = pm.queryIntentActivities(main, 0).map { ri ->
                 val cn = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
@@ -576,219 +575,3 @@ class MainActivity : Activity(), GestureRoot.Host {
             val rl = IntArray(2)
             view.getLocationInWindow(loc)
             root.getLocationInWindow(rl)
-            val l = (loc[0] - rl[0]).toFloat()
-            val t = (loc[1] - rl[1]).toFloat()
-            pivX = l + view.width / 2f
-            pivY = t + view.height / 2f
-            stage.pivotX = pivX
-            stage.pivotY = pivY
-            pendingReturn = true
-
-            if (custom) {
-                overlay.prepare(l, t, l + view.width, t + view.height, avgColor(item.icon), item.icon)
-                overlay.visibility = View.VISIBLE
-                animateLaunch(1f, ms) { startApp(item, true, null) }
-            } else {
-                startApp(item, false, view)
-                animateLaunch(1f, ms)
-            }
-        } catch (e: Exception) {
-            resetLaunch()
-        }
-    }
-
-    private fun startApp(item: AppItem, custom: Boolean, src: View?) {
-        try {
-            val opts = if (custom || src == null)
-                ActivityOptions.makeCustomAnimation(this, 0, 0)
-            else
-                ActivityOptions.makeScaleUpAnimation(src, 0, 0, src.width, src.height)
-            startActivity(item.intent, opts.toBundle())
-            stage.postDelayed({
-                if (pendingReturn && stage.hasWindowFocus()) resetLaunch()
-            }, 4000)
-        } catch (e: Exception) {
-            resetLaunch()
-        }
-    }
-
-    private fun resetLaunch() {
-        pendingReturn = false
-        launchAnim?.cancel()
-        applyDepth(0f)
-        overlay.t = 0f
-        overlay.visibility = View.GONE
-        stage.setLayerType(View.LAYER_TYPE_NONE, null)
-    }
-
-    private fun animateLaunch(to: Float, duration: Long, onEnd: (() -> Unit)? = null) {
-        launchAnim?.cancel()
-        stage.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val a = ValueAnimator.ofFloat(depth, to)
-        a.duration = duration
-        a.interpolator = emphasized
-        a.addUpdateListener {
-            val v = it.animatedValue as Float
-            applyDepth(v)
-            overlay.t = v
-        }
-        a.addListener(object : AnimatorListenerAdapter() {
-            private var cancelled = false
-
-            override fun onAnimationCancel(animation: Animator) {
-                cancelled = true
-            }
-
-            override fun onAnimationEnd(animation: Animator) {
-                if (!cancelled) {
-                    stage.setLayerType(View.LAYER_TYPE_NONE, null)
-                    onEnd?.invoke()
-                }
-            }
-        })
-        launchAnim = a
-        a.start()
-    }
-
-    private fun avgColor(b: Bitmap): Int =
-        Bitmap.createScaledBitmap(b, 1, 1, true).getPixel(0, 0) or 0xFF000000.toInt()
-
-    override fun onResume() {
-        super.onResume()
-        applyPrefs()
-        if (pendingReturn) resetLaunch()
-    }
-
-    private fun applyDepth(d: Float) {
-        depth = d
-        val s = 1f + 0.12f * d
-        stage.scaleX = s
-        stage.scaleY = s
-        stage.alpha = (1f - 0.5f * d).coerceIn(0f, 1f)
-        applyParallax(d)
-        if (Build.VERSION.SDK_INT >= 31 && iconBlurOn) {
-            val step = (d.coerceIn(0f, 1f) * 8f + 0.5f).toInt()
-            if (step != lastIconBlur) {
-                lastIconBlur = step
-                setIconBlur(step)
-            }
-        }
-    }
-
-    @TargetApi(31)
-    private fun setIconBlur(step: Int) {
-        val fx = if (step == 0) null else {
-            val r = iconBlurMax * step / 8f
-            RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP)
-        }
-        homeGrid.setRenderEffect(fx)
-        dock.setRenderEffect(fx)
-        drawerList.setRenderEffect(fx)
-    }
-
-    private fun dist() = maxOf(1f, root.height * 0.5f)
-
-    // ---------- GestureRoot.Host ----------
-
-    override fun canStartDrag(dy: Float): Boolean =
-        if (progress > 0.5f) dy > 0 && !drawerList.canScrollVertically(-1) else dy < 0
-
-    override fun onDragStart() {
-        anim?.cancel()
-        dragBase = progress
-        setLayers(true)
-    }
-
-    override fun onDrag(dy: Float) {
-        setProgress((dragBase - dy / dist()).coerceIn(0f, 1f))
-    }
-
-    override fun onDragEnd(vy: Float) {
-        val v = -vy / dist()
-        val open = when {
-            v > 0.6f -> true
-            v < -0.6f -> false
-            else -> progress > 0.5f
-        }
-        animateProgress(if (open) 1f else 0f, v)
-    }
-
-    override fun canStartPageSwipe(dx: Float): Boolean = false
-    override fun onPageDrag(dx: Float) {}
-    override fun onPageDragEnd(vx: Float) {}
-
-    override fun isBusy(): Boolean = pendingReturn || anim?.isRunning == true
-
-    override fun canLongPress(): Boolean = false
-    override fun onLongPress(rawX: Float, rawY: Float) {}
-
-    /** Home par neeche swipe: drawer khulega aur search open hoga. */
-    override fun onSearchSwipe() {
-        if (pendingReturn) return
-        animateProgress(1f, 0f)
-        if (!searching) setSearchMode(true)
-    }
-
-    private fun animateProgress(target: Float, velocity: Float) {
-        anim?.cancel()
-        setLayers(true)
-        val a = SpringAnimation(FloatValueHolder(progress))
-        a.spring = SpringForce(target).setStiffness(380f).setDampingRatio(0.92f)
-        a.setStartVelocity(velocity)
-        a.setMinimumVisibleChange(1f / 256f)
-        a.addUpdateListener { _, value, _ -> setProgress(value.coerceIn(0f, 1f)) }
-        a.addEndListener { _, canceled, _, _ ->
-            if (!canceled) {
-                setProgress(target)
-                setLayers(false)
-            }
-        }
-        anim = a
-        a.start()
-    }
-
-    private fun setProgress(p: Float) {
-        progress = p
-        val h = root.height.toFloat()
-        drawer.alpha = p
-        drawer.translationY = (1f - p) * 0.25f * h
-        home.alpha = 1f - p
-        val s = 1f - 0.08f * p
-        home.scaleX = s
-        home.scaleY = s
-        applyParallax(p)
-        val dv = if (p > 0.001f) View.VISIBLE else View.INVISIBLE
-        if (drawer.visibility != dv) drawer.visibility = dv
-        val hv = if (p > 0.999f) View.INVISIBLE else View.VISIBLE
-        if (home.visibility != hv) home.visibility = hv
-        if (p < 0.001f && searching) setSearchMode(false)
-    }
-
-    private fun setLayers(on: Boolean) {
-        val t = if (on) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
-        home.setLayerType(t, null)
-        drawer.setLayerType(t, null)
-    }
-
-    @Suppress("OVERRIDE_DEPRECATION")
-    override fun onBackPressed() {
-        if (pendingReturn) {
-            resetLaunch()
-        } else if (searching) {
-            setSearchMode(false)
-        } else if (progress > 0.5f) {
-            animateProgress(0f, 0f)
-        }
-    }
-
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        if (pendingReturn && launchAnim?.isRunning == true) resetLaunch()
-        if (progress > 0.01f) animateProgress(0f, 0f)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        bg.shutdownNow()
-    }
-}
