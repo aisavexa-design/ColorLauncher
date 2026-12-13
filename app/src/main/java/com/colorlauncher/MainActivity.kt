@@ -29,14 +29,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -61,41 +57,13 @@ import kotlin.math.abs
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
+/** App ka data. (Ye file mein hi rahega, alag file nahi.) */
 class AppItem(val label: String, val key: String, val intent: Intent, val icon: Bitmap)
 
-class SearchIcon(ctx: Context) : View(ctx) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
+/** Icon ka look. AppAdapter.kt, HomeScreen.kt, DrawerView.kt, CategoryDrawer.kt sab ise use karte hain. */
+data class IconStyle(val sizeDp: Int, val shape: Int, val labels: Boolean, val gapH: Int, val gapV: Int)
 
-    override fun onDraw(canvas: Canvas) {
-        val s = minOf(width, height).toFloat()
-        paint.strokeWidth = s * 0.08f
-        val r = s * 0.2f
-        val cx = width / 2f - s * 0.06f
-        val cy = height / 2f - s * 0.06f
-        canvas.drawCircle(cx, cy, r, paint)
-        val a = r * 0.7071f
-        canvas.drawLine(cx + a, cy + a, cx + a + s * 0.17f, cy + a + s * 0.17f, paint)
-    }
-}
-
-class MoreIcon(ctx: Context) : View(ctx) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-
-    override fun onDraw(canvas: Canvas) {
-        val s = minOf(width, height).toFloat()
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = s * 0.06f
-        canvas.drawCircle(cx, cy - s * 0.2f, r, paint)
-        canvas.drawCircle(cx, cy, r, paint)
-        canvas.drawCircle(cx, cy + s * 0.2f, r, paint)
-    }
-}
-
+/** App open animation: icon se rounded sheet expand hoti hai. */
 class LaunchOverlay(ctx: Context) : View(ctx) {
     private val sheet = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -142,6 +110,7 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
     }
 }
 
+/** Drawer list: fading edge (top/bottom) ke saath. */
 class FadeRecycler(ctx: Context) : RecyclerView(ctx) {
     override fun getTopFadingEdgeStrength(): Float {
         val len = maxOf(1, verticalFadingEdgeLength).toFloat()
@@ -152,71 +121,6 @@ class FadeRecycler(ctx: Context) : RecyclerView(ctx) {
         val len = maxOf(1, verticalFadingEdgeLength).toFloat()
         val rest = computeVerticalScrollRange() - computeVerticalScrollOffset() - computeVerticalScrollExtent()
         return (rest / len).coerceIn(0f, 1f)
-    }
-}
-
-class GestureRoot(ctx: Context, private val host: Host) : FrameLayout(ctx) {
-
-    interface Host {
-        fun canStartDrag(dy: Float): Boolean
-        fun onDragStart()
-        fun onDrag(dy: Float)
-        fun onDragEnd(vy: Float)
-    }
-
-    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
-    private var dragging = false
-    private var vt: VelocityTracker? = null
-
-    private fun track(e: MotionEvent) {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = e.x
-                downY = e.y
-                dragging = false
-                vt?.recycle()
-                vt = VelocityTracker.obtain()
-                vt?.addMovement(e)
-            }
-            MotionEvent.ACTION_MOVE -> {
-                vt?.addMovement(e)
-                val dy = e.y - downY
-                val dx = e.x - downX
-                if (!dragging) {
-                    if (abs(dy) > slop && abs(dy) > abs(dx) * 1.5f && host.canStartDrag(dy)) {
-                        dragging = true
-                        host.onDragStart()
-                        host.onDrag(dy)
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-                } else {
-                    host.onDrag(dy)
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (dragging) {
-                    vt?.addMovement(e)
-                    vt?.computeCurrentVelocity(1000)
-                    val cancel = e.actionMasked == MotionEvent.ACTION_CANCEL
-                    host.onDragEnd(if (cancel) 0f else (vt?.yVelocity ?: 0f))
-                }
-                dragging = false
-                vt?.recycle()
-                vt = null
-            }
-        }
-    }
-
-    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-        track(e)
-        return dragging
-    }
-
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        track(e)
-        return true
     }
 }
 
@@ -257,8 +161,11 @@ class MainActivity : Activity(), GestureRoot.Host {
     private var launchAnim: ValueAnimator? = null
     private var lastIconBlur = -1
     private val iconBlurMax by lazy { dp(8) }
-    private var iconBlurOn = true
+    private var iconBlurOn = false
     private var listBottomGap = 0
+    private var gapH = 6
+    private var gapV = 0
+    private var dockDp = 56
     private val emphasized = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -284,7 +191,7 @@ class MainActivity : Activity(), GestureRoot.Host {
             format12Hour = "h:mm"
             format24Hour = "H:mm"
             textSize = 64f
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             gravity = Gravity.CENTER_HORIZONTAL
         }
@@ -292,7 +199,7 @@ class MainActivity : Activity(), GestureRoot.Host {
             format12Hour = "EEE, d MMMM"
             format24Hour = "EEE, d MMMM"
             textSize = 15f
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_HORIZONTAL
         }
         hint = TextView(this).apply {
@@ -315,9 +222,13 @@ class MainActivity : Activity(), GestureRoot.Host {
             adapter = dockAdapter
             overScrollMode = View.OVER_SCROLL_NEVER
             itemAnimator = null
-            background = GradientDrawable().apply {
-                cornerRadius = dp(30).toFloat()
-                setColor(0x33FFFFFF)
+            background = if (FeatureFlags.glassOn(this@MainActivity, FeatureFlags.KEY_GLASS_DOCK)) {
+                GlassBackground.make(this@MainActivity, 30f)
+            } else {
+                GradientDrawable().apply {
+                    cornerRadius = dp(30).toFloat()
+                    setColor(0x33FFFFFF)
+                }
             }
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
@@ -347,9 +258,14 @@ class MainActivity : Activity(), GestureRoot.Host {
             override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
                 val n = state.itemCount
                 if (n == 0) return
+                val pos = parent.getChildAdapterPosition(view)
+                if (pos == RecyclerView.NO_POSITION) return
+                val gh = dp(gapH) / 2
+                val gv = dp(gapV) / 2
+                outRect.set(gh, gv, gh, gv)
                 val rem = n % 4
                 val lastRowStart = n - (if (rem == 0) 4 else rem)
-                if (parent.getChildAdapterPosition(view) >= lastRowStart) outRect.bottom = listBottomGap
+                if (pos >= lastRowStart) outRect.bottom += listBottomGap
             }
         })
         drawer = FrameLayout(this).apply {
@@ -413,9 +329,26 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
 
         setContentView(root)
+        applyPrefs()
         setProgress(0f)
         loadWallpaper()
         loadApps()
+    }
+
+    /** SettingsActivity ki values yahan apply hoti hain. */
+    private fun applyPrefs() {
+        val s = getSharedPreferences("settings", MODE_PRIVATE)
+        val size = s.getInt("icon_size", 63)
+        val shape = s.getInt("icon_shape", 0)
+        val labels = s.getBoolean("icon_label", false)
+        gapH = s.getInt("gap_h", 6)
+        gapV = s.getInt("gap_v", 0)
+        dockDp = arrayOf(48, 56, 64)[s.getInt("dock_size", 1).coerceIn(0, 2)]
+        iconBlurOn = s.getBoolean("icon_blur", false)
+        homeAdapter.applyStyle(IconStyle(size, shape, labels, gapH, gapV))
+        dockAdapter.applyStyle(IconStyle(dockDp, shape, false, gapH, gapV))
+        drawerAdapter.applyStyle(IconStyle(size, shape, true, gapH, gapV))
+        drawerList.invalidateItemDecorations()
     }
 
     private fun loadWallpaper() {
@@ -488,7 +421,7 @@ class MainActivity : Activity(), GestureRoot.Host {
     private fun loadApps() {
         bg.execute {
             val pm = packageManager
-            val sizePx = dp(56)
+            val sizePx = dp(getSharedPreferences("settings", MODE_PRIVATE).getInt("icon_size", 63))
             val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val apps = pm.queryIntentActivities(main, 0).map { ri ->
                 val cn = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
@@ -636,9 +569,8 @@ class MainActivity : Activity(), GestureRoot.Host {
         if (pendingReturn) return
         try {
             val s = getSharedPreferences("settings", MODE_PRIVATE)
-            val ms = s.getInt("anim_ms", 300).toLong()
+            val ms = s.getInt("anim_ms", 497).toLong()
             val custom = s.getBoolean("custom_anim", true)
-            iconBlurOn = s.getBoolean("icon_blur", true)
 
             val loc = IntArray(2)
             val rl = IntArray(2)
@@ -723,6 +655,7 @@ class MainActivity : Activity(), GestureRoot.Host {
 
     override fun onResume() {
         super.onResume()
+        applyPrefs()
         if (pendingReturn) resetLaunch()
     }
 
@@ -755,6 +688,8 @@ class MainActivity : Activity(), GestureRoot.Host {
 
     private fun dist() = maxOf(1f, root.height * 0.5f)
 
+    // ---------- GestureRoot.Host ----------
+
     override fun canStartDrag(dy: Float): Boolean =
         if (progress > 0.5f) dy > 0 && !drawerList.canScrollVertically(-1) else dy < 0
 
@@ -776,6 +711,22 @@ class MainActivity : Activity(), GestureRoot.Host {
             else -> progress > 0.5f
         }
         animateProgress(if (open) 1f else 0f, v)
+    }
+
+    override fun canStartPageSwipe(dx: Float): Boolean = false
+    override fun onPageDrag(dx: Float) {}
+    override fun onPageDragEnd(vx: Float) {}
+
+    override fun isBusy(): Boolean = pendingReturn || anim?.isRunning == true
+
+    override fun canLongPress(): Boolean = false
+    override fun onLongPress(rawX: Float, rawY: Float) {}
+
+    /** Home par neeche swipe: drawer khulega aur search open hoga. */
+    override fun onSearchSwipe() {
+        if (pendingReturn) return
+        animateProgress(1f, 0f)
+        if (!searching) setSearchMode(true)
     }
 
     private fun animateProgress(target: Float, velocity: Float) {
@@ -840,76 +791,4 @@ class MainActivity : Activity(), GestureRoot.Host {
         super.onDestroy()
         bg.shutdownNow()
     }
-}
-
-class AppAdapter(
-    private val showLabel: Boolean,
-    private val onClick: (View, AppItem) -> Unit,
-    private val onLong: (AppItem) -> Unit
-) : RecyclerView.Adapter<AppAdapter.VH>() {
-
-    private var items: List<AppItem> = emptyList()
-
-    init { setHasStableIds(true) }
-
-    fun submit(list: List<AppItem>) {
-        items = list
-        notifyDataSetChanged()
-    }
-
-    class VH(val root: LinearLayout, val icon: ImageView, val label: TextView) :
-        RecyclerView.ViewHolder(root)
-
-    override fun getItemId(position: Int) = items[position].key.hashCode().toLong()
-
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val ctx = parent.context
-        val d = ctx.resources.displayMetrics.density
-        val icon = ImageView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams((56 * d).toInt(), (56 * d).toInt())
-        }
-        val label = TextView(ctx).apply {
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 11f
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-            maxLines = 1
-            gravity = Gravity.CENTER
-            setPadding(0, (6 * d).toInt(), 0, 0)
-            visibility = if (showLabel) View.VISIBLE else View.GONE
-        }
-        val vPad = if (showLabel) 12 else 8
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, (vPad * d).toInt(), 0, (vPad * d).toInt())
-            layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-            addView(icon)
-            addView(label)
-        }
-        return VH(root, icon, label)
-    }
-
-    override fun onBindViewHolder(h: VH, position: Int) {
-        val item = items[position]
-        h.icon.setImageBitmap(item.icon)
-        h.label.text = item.label
-        h.root.setOnClickListener { onClick(h.icon, item) }
-        h.root.setOnLongClickListener {
-            onLong(item)
-            true
-        }
-        h.root.setOnTouchListener { v, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN ->
-                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80)
-                        .setInterpolator(DecelerateInterpolator()).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(220)
-                        .setInterpolator(OvershootInterpolator(2f)).start()
-            }
-            false
-        }
-    }
-
-    override fun getItemCount() = items.size
 }
