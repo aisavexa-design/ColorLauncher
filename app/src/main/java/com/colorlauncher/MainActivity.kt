@@ -96,7 +96,6 @@ class MoreIcon(ctx: Context) : View(ctx) {
     }
 }
 
-/** Icon se rounded-corner sheet expand hoti hai (open animation). */
 class LaunchOverlay(ctx: Context) : View(ctx) {
     private val sheet = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -425,7 +424,6 @@ class MainActivity : Activity(), GestureRoot.Host {
             val d = wm.drawable ?: return
             wallpaperView.setImageDrawable(d)
         } catch (e: Exception) {
-            // wallpaper nahi mila: black background rahega
         }
     }
 
@@ -473,7 +471,6 @@ class MainActivity : Activity(), GestureRoot.Host {
                 window.attributes = lp
             }
         } catch (e: Exception) {
-            // unsupported device: keep default refresh rate
         }
     }
 
