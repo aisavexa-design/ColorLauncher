@@ -106,7 +106,7 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
     private var color = Color.DKGRAY
     private var icon: Bitmap? = null
     private var iconCorner = 0f
-    private val screenCorner = 36f * resources.displayMetrics.density
+    private val screenCorner = 28f * resources.displayMetrics.density
     var t = 0f
         set(v) {
             field = v
@@ -121,7 +121,7 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
         t = 0f
     }
 
-        override fun onDraw(canvas: Canvas) {
+    override fun onDraw(canvas: Canvas) {
         val tt = t.coerceIn(0f, 1f)
         val w = width.toFloat()
         val h = height.toFloat()
@@ -133,9 +133,8 @@ class LaunchOverlay(ctx: Context) : View(ctx) {
         )
         sheet.color = color
         sheet.alpha = (minOf(1f, tt * 6f) * 255).toInt()
-        val corner = 28f * resources.displayMetrics.density
         val flat = ((tt - 0.95f) / 0.05f).coerceIn(0f, 1f)
-        val rad = corner * (1f - flat)
+        val rad = (iconCorner + (screenCorner - iconCorner) * minOf(1f, tt * 2f)) * (1f - flat)
         canvas.drawRoundRect(cur, rad, rad, sheet)
         val bmp = icon ?: return
         val half = from.width() / 2f
@@ -277,7 +276,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         dockAdapter = AppAdapter(false, { v, i -> launch(v, i) }, { showMenu(it, "dock") })
         drawerAdapter = AppAdapter(true, { v, i -> launch(v, i) }, { showMenu(it, "drawer") })
 
-        // wallpaper background: home aur drawer dono ke neeche
         wallpaperView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(Color.BLACK)
@@ -421,7 +419,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         loadApps()
     }
 
-    // ---------- wallpaper ----------
     private fun loadWallpaper() {
         try {
             val wm = WallpaperManager.getInstance(this)
@@ -432,13 +429,10 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
     }
 
-    // wallpaper ko drawer ke saath halka shift karo (parallax)
     private fun applyParallax(p: Float) {
-        val shift = -p * root.width * 0.15f
-        wallpaperView.translationX = shift
+        wallpaperView.translationX = -p * root.width * 0.15f
     }
 
-    // ---------- full screen (edge-to-edge) ----------
     private fun setupWindow() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
@@ -464,7 +458,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         drawerList.invalidateItemDecorations()
     }
 
-    // ---------- 120Hz ----------
     @Suppress("DEPRECATION")
     private fun enableHighRefresh() {
         try {
@@ -484,7 +477,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
     }
 
-    // ---------- data ----------
     private fun loadKeys(name: String): List<String> =
         prefs.getString(name, "")!!.split("|").filter { it.isNotEmpty() }
 
@@ -534,7 +526,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         return bmp
     }
 
-    // ---------- search ----------
     private fun filterApps(q: String) {
         drawerAdapter.submit(
             if (q.isBlank()) allApps else allApps.filter { it.label.contains(q, ignoreCase = true) }
@@ -555,7 +546,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         }
     }
 
-    // ---------- long-press menu (bottom sheet) ----------
     private fun showMenu(item: AppItem, where: String) {
         val pkg = item.intent.component?.packageName ?: return
         val actions: List<Pair<String, () -> Unit>> = if (where == "drawer") listOf(
@@ -645,7 +635,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         Toast.makeText(this, "Added to $name", Toast.LENGTH_SHORT).show()
     }
 
-    // ---------- app open animation ----------
     private fun launch(view: View, item: AppItem) {
         if (pendingReturn) return
         try {
@@ -740,7 +729,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         if (pendingReturn) resetLaunch()
     }
 
-    // depth: zoom + fade + sirf icons par blur + wallpaper parallax
     private fun applyDepth(d: Float) {
         depth = d
         val s = 1f + 0.12f * d
@@ -768,7 +756,6 @@ class MainActivity : Activity(), GestureRoot.Host {
         drawerList.setRenderEffect(fx)
     }
 
-    // ---------- drawer gesture ----------
     private fun dist() = maxOf(1f, root.height * 0.5f)
 
     override fun canStartDrag(dy: Float): Boolean =
