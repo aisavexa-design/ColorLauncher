@@ -3,407 +3,442 @@ package com.colorlauncher
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.annotation.TargetApi
+import android.app.Activity
 import android.app.ActivityOptions
-import android.app.admin.DevicePolicyManager
-import android.appwidget.AppWidgetProviderInfo
-import android.content.BroadcastReceiver
+import android.app.Dialog
+import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
-import android.view.GestureDetector
-import android.view.HapticFeedbackConstants
+import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextClock
+import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
+import androidx.dynamicanimation.animation.FloatValueHolder
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import java.io.File
-import java.io.FileOutputStream
-import kotlin.math.max
-import kotlin.math.roundToInt
+import java.util.concurrent.Executors
+import kotlin.math.abs
 
-private const val TAG = "CL"
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-private const val MAX_PAGES = 10
-private const val FOLDER_PREFIX = "folder:"
-private const val LAUNCH_RESET_MS = 4000L
-private const val SNAP_FILE = "snap.png"
 
 class AppItem(val label: String, val key: String, val intent: Intent, val icon: Bitmap)
 
-class Folder(var name: String, val keys: MutableList<String>)
+class SearchIcon(ctx: Context) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
 
-data class IconStyle(val sizeDp: Int, val shape: Int, val labels: Boolean, val gapH: Int, val gapV: Int)
-
-fun readIconStyle(ctx: Context): IconStyle {
-    val p = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    return IconStyle(
-        p.getInt("icon_size", 63),
-        p.getInt("icon_shape", 0),
-        p.getBoolean("icon_label", false),
-        p.getInt("gap_h", 6),
-        p.getInt("gap_v", 0)
-    )
+    override fun onDraw(canvas: Canvas) {
+        val s = minOf(width, height).toFloat()
+        paint.strokeWidth = s * 0.08f
+        val r = s * 0.2f
+        val cx = width / 2f - s * 0.06f
+        val cy = height / 2f - s * 0.06f
+        canvas.drawCircle(cx, cy, r, paint)
+        val a = r * 0.7071f
+        canvas.drawLine(cx + a, cy + a, cx + a + s * 0.17f, cy + a + s * 0.17f, paint)
+    }
 }
 
-class MainActivity : ComponentActivity(), HomeCallbacks, GestureRoot.Host {
+class MoreIcon(ctx: Context) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
+    override fun onDraw(canvas: Canvas) {
+        val s = minOf(width, height).toFloat()
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = s * 0.06f
+        canvas.drawCircle(cx, cy - s * 0.2f, r, paint)
+        canvas.drawCircle(cx, cy, r, paint)
+        canvas.drawCircle(cx, cy + s * 0.2f, r, paint)
+    }
+}
+
+/** Icon se rounded-corner sheet expand hoti hai (open animation). */
+class LaunchOverlay(ctx: Context) : View(ctx) {
+    private val sheet = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val from = RectF()
+    private val cur = RectF()
+    private val dst = RectF()
+    private var color = Color.DKGRAY
+    private var icon: Bitmap? = null
+    private var iconCorner = 0f
+    private val screenCorner = 36f * resources.displayMetrics.density
+    var t = 0f
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    fun prepare(l: Float, tp: Float, r: Float, b: Float, c: Int, bmp: Bitmap) {
+        from.set(l, tp, r, b)
+        color = c
+        icon = bmp
+        iconCorner = (r - l) * 0.28f
+        t = 0f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val tt = t.coerceIn(0f, 1f)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        cur.set(
+            from.left * (1f - tt),
+            from.top * (1f - tt),
+            from.right + (w - from.right) * tt,
+            from.bottom + (h - from.bottom) * tt
+        )
+        sheet.color = color
+        sheet.alpha = (minOf(1f, tt * 6f) * 255).toInt()
+        val base = iconCorner + (screenCorner - iconCorner) * minOf(1f, tt * 1.5f)
+        val flat = ((tt - 0.9f) / 0.1f).coerceIn(0f, 1f)
+        val rad = base * (1f - flat)
+        canvas.drawRoundRect(cur, rad, rad, sheet)
+        val bmp = icon ?: return
+        val half = from.width() / 2f
+        dst.set(cur.centerX() - half, cur.centerY() - half, cur.centerX() + half, cur.centerY() + half)
+        canvas.drawBitmap(bmp, null, dst, iconPaint)
+    }
+}
+
+class FadeRecycler(ctx: Context) : RecyclerView(ctx) {
+    override fun getTopFadingEdgeStrength(): Float {
+        val len = maxOf(1, verticalFadingEdgeLength).toFloat()
+        return (computeVerticalScrollOffset() / len).coerceIn(0f, 1f)
+    }
+
+    override fun getBottomFadingEdgeStrength(): Float {
+        val len = maxOf(1, verticalFadingEdgeLength).toFloat()
+        val rest = computeVerticalScrollRange() - computeVerticalScrollOffset() - computeVerticalScrollExtent()
+        return (rest / len).coerceIn(0f, 1f)
+    }
+}
+
+class GestureRoot(ctx: Context, private val host: Host) : FrameLayout(ctx) {
+
+    interface Host {
+        fun canStartDrag(dy: Float): Boolean
+        fun onDragStart()
+        fun onDrag(dy: Float)
+        fun onDragEnd(vy: Float)
+    }
+
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var vt: VelocityTracker? = null
+
+    private fun track(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                dragging = false
+                vt?.recycle()
+                vt = VelocityTracker.obtain()
+                vt?.addMovement(e)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                vt?.addMovement(e)
+                val dy = e.y - downY
+                val dx = e.x - downX
+                if (!dragging) {
+                    if (abs(dy) > slop && abs(dy) > abs(dx) * 1.5f && host.canStartDrag(dy)) {
+                        dragging = true
+                        host.onDragStart()
+                        host.onDrag(dy)
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                } else {
+                    host.onDrag(dy)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (dragging) {
+                    vt?.addMovement(e)
+                    vt?.computeCurrentVelocity(1000)
+                    val cancel = e.actionMasked == MotionEvent.ACTION_CANCEL
+                    host.onDragEnd(if (cancel) 0f else (vt?.yVelocity ?: 0f))
+                }
+                dragging = false
+                vt?.recycle()
+                vt = null
+            }
+        }
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        track(e)
+        return dragging
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        track(e)
+        return true
+    }
+}
+
+class MainActivity : Activity(), GestureRoot.Host {
+
+    private val bg = Executors.newSingleThreadExecutor()
     private lateinit var root: GestureRoot
     private lateinit var stage: FrameLayout
     private lateinit var overlay: LaunchOverlay
-    private lateinit var home: HomeScreen
-    private lateinit var drawerView: DrawerView
-    private var categoryDrawer: CategoryDrawer? = null
-    private lateinit var folderView: FolderView
-    private lateinit var widgets: WidgetManager
-    private lateinit var repo: AppRepository
-    private lateinit var popup: PopupMenu
-    private lateinit var sharedPool: RecyclerView.RecycledViewPool
-    private lateinit var searchBar: SearchBar
+    private lateinit var home: LinearLayout
+    private lateinit var drawer: FrameLayout
+    private lateinit var drawerList: RecyclerView
+    private lateinit var homeGrid: RecyclerView
+    private lateinit var dock: RecyclerView
+    private lateinit var hint: TextView
+    private lateinit var header: LinearLayout
+    private lateinit var titleView: TextView
+    private lateinit var searchBox: EditText
+    private lateinit var homeAdapter: AppAdapter
+    private lateinit var dockAdapter: AppAdapter
+    private lateinit var drawerAdapter: AppAdapter
+    private lateinit var wallpaperView: ImageView
 
-    private val folders = LinkedHashMap<String, Folder>()
     private var allApps: List<AppItem> = emptyList()
-    private var appsLoaded = false
-    private var loadedPack = ""
-
-    private var fxBlur = false
-    private var iconBlurOn = false
-    private var fxIntro = false
-    private var pageAnim = true
-    private var customAnim = true
-    private var closeAnimOn = true
-    private var animMs = 497L
-    private var closeMs = 320L
-    private var notchCloseMs = 280L
-    private var lastTop = -1
-    private var lastBottom = -1
-    private var lastIme = -1
-    private var dragBase = 0f
-    private var lastDrawerScrollAt = 0L
-
-    private var pendingReturn = false
-    private var returningFromApp = false
-    private var launchToken: Any? = null
-    private var launchAnim: ValueAnimator? = null
-    private var depth = 0f
-    private var closeAnimator: ValueAnimator? = null
-    private var lastHomeStep = -1
-    private var lastStageStep = -1
-    private var lastIconStep = -1
-    private val emphasized = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-    private val notchInterp = PathInterpolator(0.2f, 0.6f, 0.3f, 1f)
-    private var folderIconCache: Bitmap? = null
-    private var folderIconKey = ""
-
-    private var originFromHome = false
-    private var originRect: RectF? = null
-    private var originColor = Color.DKGRAY
-    private var originIcon: Bitmap? = null
-
+    private val homeKeys = mutableListOf<String>()
+    private val dockKeys = mutableListOf<String>()
     private val prefs by lazy { getSharedPreferences("home", MODE_PRIVATE) }
 
-    private val userPresentReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            try {
-                if (i.action == Intent.ACTION_USER_PRESENT) home.playIntro(fxIntro)
-            } catch (e: Exception) {
-                Log.e(TAG, "userPresent", e)
-            }
-        }
-    }
+    private var progress = 0f
+    private var dragBase = 0f
+    private var anim: SpringAnimation? = null
+    private var pendingReturn = false
+    private var pivX = 0f
+    private var pivY = 0f
 
-    private val packageReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            try { loadApps() } catch (e: Exception) { Log.e(TAG, "pkg", e) }
-        }
-    }
-
-    private val backCallback = object : OnBackPressedCallback(true) {
-        override fun handleOnBackPressed() { handleBack() }
-    }
+    private var searching = false
+    private var depth = 0f
+    private var launchAnim: ValueAnimator? = null
+    private var lastIconBlur = -1
+    private val iconBlurMax by lazy { dp(8) }
+    private var iconBlurOn = true
+    private var listBottomGap = 0
+    private val emphasized = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    // ---------------- Lifecycle ----------------
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!getSharedPreferences("home", MODE_PRIVATE).getBoolean("first_run_done", false)) {
-            startActivity(Intent(this, OnboardingActivity::class.java))
-            finish()
-            return
+        setupWindow()
+        enableHighRefresh()
+
+        homeKeys.addAll(loadKeys("home"))
+        dockKeys.addAll(loadKeys("dock"))
+
+        homeAdapter = AppAdapter(true, { v, i -> launch(v, i) }, { showMenu(it, "home") })
+        dockAdapter = AppAdapter(false, { v, i -> launch(v, i) }, { showMenu(it, "dock") })
+        drawerAdapter = AppAdapter(true, { v, i -> launch(v, i) }, { showMenu(it, "drawer") })
+
+        // wallpaper background: home aur drawer dono ke neeche
+        wallpaperView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(Color.BLACK)
         }
-        try {
-            setupWindow()
-            enableHighRefresh()
-            loadSettings()
-            repo = AppRepository(this, dp(96))
-            popup = PopupMenu(this, POPUP_MS)
-            sharedPool = RecyclerView.RecycledViewPool()
-            loadFolders()
-            buildViews()
-            setContentView(root)
-            showSnapshot()
-            onBackPressedDispatcher.addCallback(this, backCallback)
-            setProgress(0f)
-            applyClock()
-            applyDockStyle()
-            widgets.restore()
-            if (savedInstanceState != null) {
-                home.currentPage = savedInstanceState.getInt("state_page", 0).coerceIn(0, max(0, home.pageCount - 1))
-                savedInstanceState.getString("state_folder")?.let { if (folders.containsKey(it)) openFolder(it) }
+
+        val clock = TextClock(this).apply {
+            format12Hour = "h:mm"
+            format24Hour = "H:mm"
+            textSize = 64f
+            setTextColor(0xFFFFFFFF.toInt())
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val date = TextClock(this).apply {
+            format12Hour = "EEE, d MMMM"
+            format24Hour = "EEE, d MMMM"
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        hint = TextView(this).apply {
+            text = "Swipe up for apps. Long-press an app to add it here."
+            textSize = 13f
+            setTextColor(0xB3FFFFFF.toInt())
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(32), dp(24), 0)
+        }
+        homeGrid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@MainActivity, 4)
+            adapter = homeAdapter
+            overScrollMode = View.OVER_SCROLL_NEVER
+            itemAnimator = null
+            clipToPadding = false
+            setPadding(dp(8), dp(16), dp(8), 0)
+        }
+        dock = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@MainActivity, 1)
+            adapter = dockAdapter
+            overScrollMode = View.OVER_SCROLL_NEVER
+            itemAnimator = null
+            background = GradientDrawable().apply {
+                cornerRadius = dp(30).toFloat()
+                setColor(0x33FFFFFF)
             }
-            registerReceiver(userPresentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
-            registerReceiver(packageReceiver, IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REMOVED)
-                addAction(Intent.ACTION_PACKAGE_CHANGED)
-                addDataScheme("package")
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        home = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(clock, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(date, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(hint, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(homeGrid, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            addView(dock, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                setMargins(dp(14), 0, dp(14), dp(14))
             })
-            repo.loadCached()?.let { applyApps(it) }
-        } catch (e: Exception) {
-            Log.e(TAG, "onCreate", e)
         }
-    }
 
-    override fun onStart() {
-        super.onStart()
-        if (::widgets.isInitialized) widgets.startListening()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        try {
-            if (!::home.isInitialized) return
-            val wasReturning = pendingReturn || returningFromApp
-            returningFromApp = false
-            if (pendingReturn) resetLaunch()
-            enableHighRefresh()
-            loadSettings()
-            applyIconStyle()
-            applyClock()
-            applyDockStyle()
-            if (!appsLoaded || currentPack() != loadedPack) loadApps()
-            if (wasReturning) {
-                root.post {
-                    playCloseAnim()
-                    home.playIntro(fxIntro)
-                }
+        drawerList = FadeRecycler(this).apply {
+            layoutManager = GridLayoutManager(this@MainActivity, 4)
+            adapter = drawerAdapter
+            setHasFixedSize(true)
+            setItemViewCacheSize(24)
+            itemAnimator = null
+            clipToPadding = true
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(56))
+            setPadding(dp(8), dp(64), dp(8), 0)
+        }
+        drawerList.addItemDecoration(object : RecyclerView.ItemDecoration() {
+            override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
+                val n = state.itemCount
+                if (n == 0) return
+                val rem = n % 4
+                val lastRowStart = n - (if (rem == 0) 4 else rem)
+                if (parent.getChildAdapterPosition(view) >= lastRowStart) outRect.bottom = listBottomGap
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "onResume", e)
+        })
+        drawer = FrameLayout(this).apply {
+            addView(drawerList, MATCH, MATCH)
+            visibility = View.INVISIBLE
         }
+
+        titleView = TextView(this).apply {
+            text = "All apps"
+            textSize = 26f
+            setTextColor(0xFFFFFFFF.toInt())
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        searchBox = EditText(this).apply {
+            hint = "Search apps"
+            setHintTextColor(0x99FFFFFF.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 18f
+            setSingleLine(true)
+            background = null
+            visibility = View.GONE
+            doAfterTextChanged { filterApps(it?.toString() ?: "") }
+        }
+        val searchBtn = SearchIcon(this).apply {
+            setOnClickListener { setSearchMode(!searching) }
+        }
+        val moreBtn = MoreIcon(this).apply {
+            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+        }
+        header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(12), 0)
+            addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(searchBox, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(searchBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(moreBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        drawer.addView(header, FrameLayout.LayoutParams(MATCH, dp(56), Gravity.TOP))
+
+        stage = FrameLayout(this)
+        stage.addView(wallpaperView, MATCH, MATCH)
+        stage.addView(home, MATCH, MATCH)
+        stage.addView(drawer, MATCH, MATCH)
+        root = GestureRoot(this, this)
+        root.addView(stage, MATCH, MATCH)
+
+        overlay = LaunchOverlay(this).apply {
+            visibility = View.GONE
+            isClickable = true
+        }
+        root.addView(overlay, MATCH, MATCH)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            applyInsets(bars.top, bars.bottom, ime.bottom)
+            insets
+        }
+
+        setContentView(root)
+        setProgress(0f)
+        loadWallpaper()
+        loadApps()
     }
 
-    override fun onPause() {
-        super.onPause()
+    // ---------- wallpaper ----------
+    private fun loadWallpaper() {
         try {
-            if (!::home.isInitialized) return
-            home.cancelPageAnim()
-            folderView.close()
-            popup.dismiss()
+            val wm = WallpaperManager.getInstance(this)
+            val d = wm.drawable ?: return
+            wallpaperView.setImageDrawable(d)
         } catch (e: Exception) {
-            Log.e(TAG, "onPause", e)
+            // wallpaper nahi mila: black background rahega
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        try {
-            if (!::home.isInitialized) return
-            if (pendingReturn) returningFromApp = true else captureSnapshot()
-            drawerView.cancelAnim()
-            widgets.stopListening()
-        } catch (e: Exception) {
-            Log.e(TAG, "onStop", e)
-        }
+    // wallpaper ko drawer ke saath halka shift karo (parallax)
+    private fun applyParallax(p: Float) {
+        val shift = -p * root.width * 0.15f
+        wallpaperView.translationX = shift
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        try {
-            if (!::home.isInitialized) return
-            outState.putInt("state_page", home.currentPage)
-            outState.putString("state_folder", if (folderView.isOpen) folderView.openId else null)
-        } catch (e: Exception) {
-            Log.e(TAG, "save", e)
-        }
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        try {
-            if (level >= TRIM_MEMORY_RUNNING_LOW) {
-                if (::repo.isInitialized) repo.trim()
-                folderIconCache = null
-                folderIconKey = ""
-            }
-            if (level >= TRIM_MEMORY_UI_HIDDEN && ::sharedPool.isInitialized) sharedPool.clear()
-        } catch (e: Exception) {
-            Log.e(TAG, "trim", e)
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        try {
-            if (!::home.isInitialized) return
-            if (pendingReturn) resetLaunch()
-            if (folderView.isOpen) folderView.closeInstant()
-            if (drawerView.searching) drawerView.setSearch(false, imm())
-            if (::searchBar.isInitialized && searchBar.isShown()) searchBar.hide()
-            if (drawerView.progress > 0.01f) animateDrawer(0f, 0f)
-        } catch (e: Exception) {
-            Log.e(TAG, "newIntent", e)
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        try { unregisterReceiver(userPresentReceiver) } catch (_: Exception) {}
-        try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
-        try {
-            if (::home.isInitialized) {
-                home.cancelPageAnim()
-                drawerView.cancelAnim()
-            }
-            launchAnim?.cancel()
-            closeAnimator?.cancel()
-            if (::popup.isInitialized) popup.dismiss()
-        } catch (e: Exception) {
-            Log.e(TAG, "destroy", e)
-        }
-        if (::repo.isInitialized) repo.shutdown()
-        if (::sharedPool.isInitialized) sharedPool.clear()
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (::widgets.isInitialized) widgets.onActivityResult(requestCode, resultCode)
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        handleBack()
-    }
-
-    private fun handleBack() {
-        try {
-            when {
-                ::searchBar.isInitialized && searchBar.isShown() -> searchBar.hide()
-                folderView.isOpen -> folderView.close()
-                pendingReturn -> resetLaunch()
-                drawerView.searching -> drawerView.setSearch(false, imm())
-                drawerView.progress > 0.5f -> animateDrawer(0f, 0f)
-                home.currentPage > 0 -> home.goToPage(home.currentPage - 1, true, pageAnim)
-                else -> moveTaskToBack(true)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "back", e)
-        }
-    }
-
-    private fun imm() = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-
-    private fun loadSettings() {
-        val s = getSharedPreferences("settings", MODE_PRIVATE)
-        fxBlur = s.getBoolean("fx_blur", false)
-        iconBlurOn = s.getBoolean("icon_blur", false)
-        fxIntro = s.getBoolean("fx_intro", false)
-        pageAnim = s.getBoolean("page_anim", true)
-        customAnim = s.getBoolean("custom_anim", true)
-        closeAnimOn = s.getBoolean("close_anim", true)
-        animMs = s.getInt("anim_ms", 497).toLong()
-        closeMs = s.getInt("close_anim_ms", 320).toLong()
-        notchCloseMs = s.getInt("notch_close_ms", 280).toLong()
-    }
-
-    // ---------------- Snapshot ----------------
-
-    private fun captureSnapshot() {
-        try {
-            val w = root.width
-            val h = root.height
-            if (w <= 0 || h <= 0) return
-            val s = 0.5f
-            val bmp = Bitmap.createBitmap((w * s).toInt(), (h * s).toInt(), Bitmap.Config.RGB_565)
-            val c = Canvas(bmp)
-            c.scale(s, s)
-            val ov = overlay.visibility
-            val ss = stage.scaleX
-            val sa = stage.alpha
-            try {
-                overlay.visibility = View.GONE
-                stage.scaleX = 1f
-                stage.scaleY = 1f
-                stage.alpha = 1f
-                root.draw(c)
-            } finally {
-                stage.scaleX = ss
-                stage.scaleY = ss
-                stage.alpha = sa
-                overlay.visibility = ov
-            }
-            val out = File(filesDir, SNAP_FILE)
-            Thread {
-                try { FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) } }
-                catch (e: Exception) { Log.e(TAG, "snap", e) }
-            }.start()
-        } catch (e: Exception) {
-            Log.e(TAG, "captureSnapshot", e)
-        }
-    }
-
-    private fun showSnapshot() {
-        try {
-            val f = File(filesDir, SNAP_FILE)
-            if (!f.exists()) return
-            val bmp = BitmapFactory.decodeFile(f.path) ?: return
-            val iv = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_XY
-                setImageBitmap(bmp)
-            }
-            root.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
-            root.post {
-                iv.animate().alpha(0f).setDuration(220).withEndAction {
-                    try { root.removeView(iv) } catch (_: Exception) {}
-                }.start()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "showSnapshot", e)
-        }
-    }
-
-    // ---------------- Views ----------------
-
+    // ---------- full screen (edge-to-edge) ----------
     private fun setupWindow() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
@@ -414,131 +449,22 @@ class MainActivity : ComponentActivity(), HomeCallbacks, GestureRoot.Host {
         }
         if (Build.VERSION.SDK_INT >= 28) {
             val lp = window.attributes
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             window.attributes = lp
         }
     }
 
-    private fun buildViews() {
-        home = HomeScreen(this, sharedPool, { v, i -> launch(v, i) }, { dp(it) }, this)
-        home.setPageCount(loadPageCount())
-        loadSlots()
-        home.rebuildPages { resolve(it) }
-
-        drawerView = DrawerView(
-            this, emphasized,
-            { v, i -> launch(v, i) },
-            { drawerView.setSearch(!drawerView.searching, imm()) },
-            { startActivity(Intent(this, SettingsActivity::class.java)) },
-            sharedPool,
-            { dp(it) },
-            { p -> onDrawerProgress(p) }
-        )
-
-        drawerView.list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
-                lastDrawerScrollAt = System.currentTimeMillis()
-                if (newState != RecyclerView.SCROLL_STATE_IDLE) root.cancelLongTimer()
-            }
-
-            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                lastDrawerScrollAt = System.currentTimeMillis()
-                root.cancelLongTimer()
-            }
-        })
-
-        if (FeatureFlags.isCategoryDrawer(this)) {
-            val cat = CategoryDrawer(this, { v, i -> launch(v, i) }, { _, _, _ -> })
-            drawerView.list.visibility = View.GONE
-            drawerView.layer.addView(cat.view, 0, FrameLayout.LayoutParams(MATCH, MATCH))
-            categoryDrawer = cat
-        }
-        if (FeatureFlags.glassOn(this, FeatureFlags.KEY_GLASS_DRAWER)) {
-            drawerView.layer.background = GlassBackground.drawerScreen(this)
-        }
-
-        folderView = FolderView(
-            this, emphasized,
-            { v, i -> launch(v, i) },
-            { showFolderItemMenu(it) },
-            { applyStageBlur(it) },
-            sharedPool
-        ) { dp(it) }
-
-        widgets = WidgetManager(this, home.widgetBox, prefs, HOST_ID, REQ_BIND, REQ_CONFIG, { dp(it) }) { remove ->
-            val c = center()
-            popup.show(c.first, c.second, "Widget", listOf("Remove widget" to remove))
-        }
-
-        overlay = LaunchOverlay(this).apply {
-            visibility = View.GONE
-            isClickable = true
-        }
-
-        stage = FrameLayout(this)
-        stage.addView(home.layer, FrameLayout.LayoutParams(MATCH, MATCH))
-        stage.addView(drawerView.layer, FrameLayout.LayoutParams(MATCH, MATCH))
-        stage.addView(home.removeZone, FrameLayout.LayoutParams(MATCH, dp(56), android.view.Gravity.TOP).apply {
-            setMargins(dp(16), dp(8), dp(16), 0)
-        })
-
-        root = GestureRoot(this, this)
-        root.addView(stage, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.addView(folderView.layer, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
-
-        searchBar = SearchBar(this, { dp(it) }, { v, i -> launch(v, i) }) { p ->
-            home.layer.alpha = 1f - p
-            home.layer.visibility = if (p > 0.999f) View.INVISIBLE else View.VISIBLE
-        }
-        root.addView(searchBar.layer, FrameLayout.LayoutParams(MATCH, MATCH))
-
-        // Home par double tap: screen lock (Device Admin permission ke baad)
-        val doubleTap = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (drawerView.progress < 0.01f && !folderView.isOpen) {
-                    if (!LockAdmin.lockNow(this@MainActivity)) requestLockAdmin()
-                }
-                return true
-            }
-        })
-        home.layer.setOnTouchListener { _, e -> doubleTap.onTouchEvent(e); false }
-
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            applyInsets(bars.top, bars.bottom, ime.bottom)
-            insets
-        }
-
-        applyIconStyle()
-    }
-
-    private fun requestLockAdmin() {
-        val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
-        i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, LockAdmin.component(this))
-        i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "Double tap se screen lock karne ke liye.")
-        startActivity(i)
-    }
-
-    private fun center(): Pair<Float, Float> =
-        Pair(resources.displayMetrics.widthPixels / 2f, resources.displayMetrics.heightPixels / 2f)
-
     private fun applyInsets(top: Int, bottom: Int, ime: Int) {
-        try {
-            if (top == lastTop && bottom == lastBottom && ime == lastIme) return
-            lastTop = top
-            lastBottom = bottom
-            lastIme = ime
-            home.layer.setPadding(0, top + dp(24), 0, bottom)
-            (home.removeZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
-            drawerView.setInsets(top, bottom, ime)
-            if (::searchBar.isInitialized) searchBar.setTopInset(top)
-        } catch (e: Exception) {
-            Log.e(TAG, "insets", e)
-        }
+        home.setPadding(0, top + dp(24), 0, bottom)
+        (header.layoutParams as FrameLayout.LayoutParams).topMargin = top
+        header.requestLayout()
+        drawerList.setPadding(dp(8), top + dp(64), dp(8), ime)
+        listBottomGap = bottom + dp(24)
+        drawerList.invalidateItemDecorations()
     }
 
+    // ---------- 120Hz ----------
     @Suppress("DEPRECATION")
     private fun enableHighRefresh() {
         try {
@@ -554,433 +480,179 @@ class MainActivity : ComponentActivity(), HomeCallbacks, GestureRoot.Host {
                 window.attributes = lp
             }
         } catch (e: Exception) {
-            Log.e(TAG, "refresh", e)
+            // unsupported device: keep default refresh rate
         }
     }
 
-    // ---------------- Blur ----------------
+    // ---------- data ----------
+    private fun loadKeys(name: String): List<String> =
+        prefs.getString(name, "")!!.split("|").filter { it.isNotEmpty() }
 
-    private fun blurFx(radius: Float): RenderEffect? =
-        if (radius < 0.5f || Build.VERSION.SDK_INT < 31) null
-        else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-
-    private fun applyHomeBlur(p: Float) {
-        if (Build.VERSION.SDK_INT < 31) return
-        val step = if (!fxBlur) 0 else (p.coerceIn(0f, 1f) * 12f).roundToInt()
-        if (step == lastHomeStep) return
-        lastHomeStep = step
-        home.layer.setRenderEffect(blurFx(dp(16).toFloat() * step / 12f))
+    private fun save() {
+        prefs.edit()
+            .putString("home", homeKeys.joinToString("|"))
+            .putString("dock", dockKeys.joinToString("|"))
+            .apply()
+        refreshHome()
     }
 
-    private fun applyStageBlur(f: Float) {
-        if (Build.VERSION.SDK_INT < 31) return
-        val step = if (!fxBlur) 0 else (f.coerceIn(0f, 1f) * 12f).roundToInt()
-        if (step == lastStageStep) return
-        lastStageStep = step
-        stage.setRenderEffect(blurFx(dp(18).toFloat() * step / 12f))
-    }
-
-    private fun applyIconBlur(p: Float) {
-        if (Build.VERSION.SDK_INT < 31) return
-        val step = if (!iconBlurOn) 0 else (p.coerceIn(0f, 1f) * 8f).roundToInt()
-        if (step == lastIconStep) return
-        lastIconStep = step
-        val fx = blurFx(dp(6).toFloat() * step / 8f)
-        for (g in home.pageGrids) g.setRenderEffect(fx)
-        home.dock.setRenderEffect(fx)
-    }
-
-    // ---------------- Drawer progress ----------------
-
-    private fun onDrawerProgress(p: Float) {
-        if (p < 0.001f) categoryDrawer?.showCategories()
-        applyHomeBlur(p)
-        val s = 1f - 0.06f * p
-        home.layer.scaleX = s
-        home.layer.scaleY = s
-        home.layer.alpha = 1f - p
-        val hv = if (p > 0.999f) View.INVISIBLE else View.VISIBLE
-        if (home.layer.visibility != hv) home.layer.visibility = hv
-        if (p < 0.001f && drawerView.searching) drawerView.setSearch(false, imm())
-    }
-
-    private fun setProgress(p: Float) {
-        drawerView.setProgress(p)
-    }
-
-    private fun animateDrawer(target: Float, velocity: Float) {
-        setLayers(true)
-        drawerView.animateTo(target, velocity) { setLayers(false) }
-    }
-
-    private fun setLayers(on: Boolean) {
-        val t = if (on) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
-        home.layer.setLayerType(t, null)
-        drawerView.layer.setLayerType(t, null)
-    }
-
-    // ---------------- GestureRoot.Host ----------------
-
-    override fun canStartDrag(dy: Float): Boolean {
-        if (home.dragLock || folderView.isOpen || drawerView.searching || pendingReturn) return false
-        if (::searchBar.isInitialized && searchBar.isShown()) return false
-        return if (drawerView.progress <= 0.5f) dy < 0
-        else dy > 0 && !drawerView.list.canScrollVertically(-1)
-    }
-
-    override fun onDragStart() {
-        drawerView.cancelAnim()
-        dragBase = drawerView.progress
-        setLayers(true)
-        drawerView.setDrawerGesture(true)
-    }
-
-    override fun onDrag(dy: Float) {
-        drawerView.setProgress((dragBase - dy / dist()).coerceIn(0f, 1f))
-    }
-
-    override fun onDragEnd(vy: Float) {
-        drawerView.setDrawerGesture(false)
-        val v = -vy / dist()
-        val open = when {
-            v > 0.6f -> true
-            v < -0.6f -> false
-            else -> drawerView.progress > 0.5f
-        }
-        animateDrawer(if (open) 1f else 0f, v)
-    }
-
-    private fun dist() = maxOf(1f, root.height * 0.5f)
-
-    override fun canStartPageSwipe(dx: Float): Boolean {
-        if (home.dragLock || folderView.isOpen || drawerView.progress > 0.01f || pendingReturn) return false
-        if (::searchBar.isInitialized && searchBar.isShown()) return false
-        return if (dx < 0) home.currentPage < home.pageCount - 1 else home.currentPage > 0
-    }
-
-    override fun onPageDrag(dx: Float) {
-        try {
-            home.cancelPageAnim()
-            val base = -home.currentPage * home.pageWidth()
-            var target = base + dx
-            val minX = -(home.pageCount - 1) * home.pageWidth()
-            if (target > 0f) target *= 0.3f
-            if (target < minX) target = minX + (target - minX) * 0.3f
-            home.setPageOffset(target)
-        } catch (e: Exception) {
-            Log.e(TAG, "pageDrag", e)
-        }
-    }
-
-    override fun onPageDragEnd(vx: Float) {
-        try {
-            val cur = -home.pageOffset / home.pageWidth()
-            val next = when {
-                vx < -800f -> home.currentPage + 1
-                vx > 800f -> home.currentPage - 1
-                else -> cur.roundToInt()
+    private fun loadApps() {
+        bg.execute {
+            val pm = packageManager
+            val sizePx = dp(56)
+            val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = pm.queryIntentActivities(main, 0).map { ri ->
+                val cn = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
+                val intent = Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                AppItem(ri.loadLabel(pm).toString(), cn.flattenToString(), intent, toBitmap(ri.loadIcon(pm), sizePx))
+            }.sortedBy { it.label.lowercase() }
+            runOnUiThread {
+                allApps = apps
+                filterApps(searchBox.text?.toString() ?: "")
+                refreshHome()
             }
-            home.goToPage(next.coerceIn(0, max(0, home.pageCount - 1)), true, pageAnim)
-        } catch (e: Exception) {
-            Log.e(TAG, "pageDragEnd", e)
         }
     }
 
-    override fun isBusy(): Boolean =
-        launchAnim?.isRunning == true || drawerView.isAnimating() ||
-            home.isPageAnimating() || closeAnimator?.isRunning == true
-
-    override fun canLongPress(): Boolean {
-        if (folderView.isOpen || pendingReturn || home.dragLock) return false
-        if (drawerView.list.scrollState != RecyclerView.SCROLL_STATE_IDLE) return false
-        if (drawerView.list.isComputingLayout) return false
-        if (home.isPageAnimating()) return false
-        if (System.currentTimeMillis() - lastDrawerScrollAt < 400L) return false
-        return true
+    private fun refreshHome() {
+        val map = allApps.associateBy { it.key }
+        homeAdapter.submit(homeKeys.mapNotNull { map[it] })
+        val dockItems = dockKeys.mapNotNull { map[it] }
+        dockAdapter.submit(dockItems)
+        (dock.layoutManager as GridLayoutManager).spanCount = maxOf(1, dockItems.size)
+        dock.visibility = if (dockItems.isEmpty()) View.GONE else View.VISIBLE
+        hint.visibility = if (homeKeys.isEmpty() && dockKeys.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    override fun onLongPress(rawX: Float, rawY: Float) {
-        try {
-            if (drawerView.progress > 0.5f) {
-                val item = drawerItemAt(rawX, rawY) ?: return
-                window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showAppMenu(item, rawX, rawY)
-                return
-            }
-            if (drawerView.progress > 0.01f) return
-            if (home.isOnAnyItem(rawX, rawY)) {
-                home.pageGrids.getOrNull(home.currentPage)?.let { waveFrom(it, rawX, rawY) }
-                return
-            }
-            if (home.inside(home.widgetBox, rawX, rawY)) return
-            window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            showHomeMenu(rawX, rawY)
-        } catch (e: Exception) {
-            Log.e(TAG, "longPress", e)
-        }
-    }
-
-    override fun onSearchSwipe() {
-        if (home.dragLock || folderView.isOpen || drawerView.progress > 0.01f || pendingReturn) return
-        if (::searchBar.isInitialized) searchBar.show()
-    }
-
-    private fun drawerItemAt(rawX: Float, rawY: Float): AppItem? {
-        try {
-            if (folderView.isOpen || drawerView.progress < 0.5f) return null
-            val rv = drawerView.list
-            val loc = IntArray(2)
-            rv.getLocationOnScreen(loc)
-            val child = rv.findChildViewUnder(rawX - loc[0], rawY - loc[1]) ?: return null
-            val pos = rv.getChildAdapterPosition(child)
-            if (pos == RecyclerView.NO_POSITION) return null
-            return drawerView.adapter.itemAt(pos)
-        } catch (e: Exception) {
-            Log.e(TAG, "drawerItemAt", e)
-            return null
-        }
-    }
-
-    private fun waveFrom(rv: RecyclerView, rawX: Float, rawY: Float) {
-        try {
-            val loc = IntArray(2)
-            for (i in 0 until rv.childCount) {
-                val v = rv.getChildAt(i)
-                v.getLocationOnScreen(loc)
-                val cx = loc[0] + v.width / 2f
-                val cy = loc[1] + v.height / 2f
-                val d = Math.hypot((cx - rawX).toDouble(), (cy - rawY).toDouble()).toFloat()
-                val delay = (d * 0.35f).toLong().coerceAtMost(420L)
-                v.animate().cancel()
-                v.animate().scaleX(0.9f).scaleY(0.9f).setStartDelay(delay).setDuration(120)
-                    .setInterpolator(DecelerateInterpolator())
-                    .withEndAction {
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(320)
-                            .setInterpolator(OvershootInterpolator(2f)).start()
-                    }.start()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "wave", e)
-        }
-    }
-
-    // ---------------- HomeCallbacks ----------------
-
-    override fun onPagesChanged() {
-        try {
-            home.rebuildPages { resolve(it) }
-        } catch (e: Exception) {
-            Log.e(TAG, "pagesChanged", e)
-        }
-    }
-
-    override fun onPersist() = persist()
-
-    override fun onToast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
-
-    override fun onFolderCreated(id: String) {}
-
-    override fun onRemoveFolder(id: String) {
-        folders.remove(id)
-    }
-
-    override fun resolve(key: String): AppItem? {
-        if (key.startsWith(FOLDER_PREFIX)) {
-            val id = key.removePrefix(FOLDER_PREFIX)
-            val f = folders[id] ?: return null
-            return AppItem(f.name, key, Intent(Intent.ACTION_MAIN), folderIcon(f))
-        }
-        return allApps.firstOrNull { it.key == key }
-    }
-
-    override fun folderName(id: String): String? = folders[id]?.name
-
-    override fun folderKeys(id: String): MutableList<String>? = folders[id]?.keys
-
-    override fun createFolder(id: String, a: String, b: String) {
-        folders[id] = Folder("Folder", mutableListOf(a, b))
-    }
-
-    override fun deleteFolder(id: String) {
-        folders.remove(id)
-    }
-
-    override fun pageIsOpen(): Boolean = folderView.isOpen
-
-    private fun folderIcon(f: Folder): Bitmap {
-        val items = f.keys.mapNotNull { k -> allApps.firstOrNull { it.key == k } }
-        val sig = f.name + "|" + items.joinToString(",") { it.key }
-        folderIconCache?.let { if (folderIconKey == sig) return it }
-        val bmp = makeFolderIcon(items)
-        folderIconKey = sig
-        folderIconCache = bmp
-        return bmp
-    }
-
-    private fun makeFolderIcon(items: List<AppItem>): Bitmap {
-        val size = dp(96)
+    private fun toBitmap(dr: Drawable, size: Int): Bitmap {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        try {
-            c.drawRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), Paint().apply { color = 0xCC2A2A30.toInt() })
-            val pad = size * 0.12f
-            val gap = size * 0.06f
-            val mini = (size - 2 * pad - gap) / 2f
-            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            items.take(4).forEachIndexed { i, item ->
-                val x = pad + (i % 2) * (mini + gap)
-                val y = pad + (i / 2) * (mini + gap)
-                c.drawBitmap(item.icon, null, RectF(x, y, x + mini, y + mini), p)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "folderIcon", e)
-        }
+        dr.setBounds(0, 0, size, size)
+        dr.draw(Canvas(bmp))
         return bmp
     }
 
-    // ---------------- Folder ----------------
-
-    private fun openFolder(id: String) {
-        val f = folders[id] ?: return
-        val apps = f.keys.mapNotNull { k -> allApps.firstOrNull { it.key == k } }
-        folderView.open(id, f.name, apps)
+    // ---------- search ----------
+    private fun filterApps(q: String) {
+        drawerAdapter.submit(
+            if (q.isBlank()) allApps else allApps.filter { it.label.contains(q, ignoreCase = true) }
+        )
     }
 
-    private fun showFolderItemMenu(item: AppItem) {
-        val id = folderView.openId ?: return
+    private fun setSearchMode(on: Boolean) {
+        searching = on
+        titleView.visibility = if (on) View.GONE else View.VISIBLE
+        searchBox.visibility = if (on) View.VISIBLE else View.GONE
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        if (on) {
+            searchBox.requestFocus()
+            imm.showSoftInput(searchBox, 0)
+        } else {
+            searchBox.setText("")
+            imm.hideSoftInputFromWindow(searchBox.windowToken, 0)
+        }
+    }
+
+    // ---------- long-press menu (bottom sheet) ----------
+    private fun showMenu(item: AppItem, where: String) {
         val pkg = item.intent.component?.packageName ?: return
-        val c = center()
-        popup.show(c.first, c.second, item.label, listOf(
-            "Remove from folder" to { removeFromFolder(id, item.key) },
+        val actions: List<Pair<String, () -> Unit>> = if (where == "drawer") listOf(
+            "Add to Home" to { addTo(homeKeys, item.key, Int.MAX_VALUE, "Home") },
+            "Add to Dock" to { addTo(dockKeys, item.key, 4, "Dock") },
             "App info" to { openAppInfo(pkg) }
-        ))
-    }
-
-    private fun removeFromFolder(id: String, key: String) {
-        val f = folders[id] ?: return
-        val free = home.homeSlots.indexOf(null)
-        if (free < 0) {
-            onToast("Home screen full hai")
-            return
-        }
-        f.keys.remove(key)
-        home.homeSlots[free] = key
-        if (f.keys.size <= 1) {
-            val slot = home.homeSlots.indexOf(FOLDER_PREFIX + id)
-            val left = f.keys.firstOrNull()
-            folders.remove(id)
-            if (slot >= 0) home.homeSlots[slot] = left
-            folderView.closeInstant()
-        }
-        persist()
-        onPagesChanged()
-    }
-
-    // ---------------- Popup menus ----------------
-
-    private fun showAppMenu(item: AppItem, rawX: Float, rawY: Float) {
-        val pkg = item.intent.component?.packageName ?: return
-        val actions = mutableListOf<Pair<String, () -> Unit>>()
-        actions.add("Add to Home" to { addTo(home.homeSlots, item.key, "Home") })
-        actions.add("Add to Dock" to { addTo(home.dockSlots, item.key, "Dock") })
-        actions.add("App info" to { openAppInfo(pkg) })
-        if (isUserApp(pkg)) actions.add("Uninstall" to { uninstallApp(pkg) })
-        popup.show(rawX, rawY, item.label, actions)
-    }
-
-    private fun showHomeMenu(rawX: Float, rawY: Float) {
-        val clockOn = prefs.getBoolean("clock", true)
-        popup.show(rawX, rawY, "Home screen", listOf(
-            "Add widget" to { pickWidget() },
-            (if (clockOn) "Hide clock" else "Show clock") to {
-                prefs.edit().putBoolean("clock", !clockOn).apply()
-                applyClock()
+        ) else listOf(
+            "Remove" to {
+                if (where == "home") homeKeys.remove(item.key) else dockKeys.remove(item.key)
+                save()
             },
-            "Launcher settings" to { startActivity(Intent(this, SettingsActivity::class.java)) }
-        ))
-    }
-
-    private fun pickWidget() {
-        val providers = widgets.installedProviders()
-        if (providers.isEmpty()) {
-            onToast("Koi widget installed nahi hai")
-            return
-        }
-        val c = center()
-        popup.show(c.first, c.second, "Add widget",
-            providers.map { info: AppWidgetProviderInfo -> info.loadLabel(packageManager).toString() to { widgets.bind(info) } })
-    }
-
-    private fun isUserApp(pkg: String): Boolean = try {
-        val ai = packageManager.getApplicationInfo(pkg, 0)
-        (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
-            (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-    } catch (e: Exception) {
-        false
+            "App info" to { openAppInfo(pkg) }
+        )
+        showSheet(item.label, item.icon, actions)
     }
 
     private fun openAppInfo(pkg: String) {
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
         } catch (e: Exception) {
-            Log.e(TAG, "appInfo", e)
         }
     }
 
-    private fun uninstallApp(pkg: String) {
-        try {
-            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
-            if (intent.resolveActivity(packageManager) != null) startActivity(intent) else openAppInfo(pkg)
-        } catch (e: Exception) {
-            Log.e(TAG, "uninstall", e)
-            openAppInfo(pkg)
-        }
-    }
-
-    private fun addTo(slots: MutableList<String?>, key: String, name: String) {
-        if (key in slots || folders.values.any { key in it.keys } || key in home.homeSlots) {
-            onToast("Already in $name")
-            return
-        }
-        var idx = slots.indexOf(null)
-        if (name == "Home" && idx == -1 && home.pageCount < MAX_PAGES) {
-            home.addPage()
-            idx = home.homeSlots.indexOf(null)
-        }
-        if (idx == -1) {
-            onToast("$name is full")
-            return
-        }
-        slots[idx] = key
-        persist()
-        onPagesChanged()
-        onToast("Added to $name")
-    }
-
-    // ---------------- Launch and close ----------------
-
-    private fun isInHome(v: View): Boolean {
-        var p: View? = v.parent as? View
-        while (p != null) {
-            if (p === home.dock) return true
-            if (home.pageGrids.any { it === p }) return true
-            p = p.parent as? View
-        }
-        return false
-    }
-
-    private fun launch(view: View, item: AppItem) {
-        try {
-            if (item.key.startsWith(FOLDER_PREFIX)) {
-                openFolder(item.key.removePrefix(FOLDER_PREFIX))
-                return
+    private fun showSheet(heading: String, icon: Bitmap, actions: List<Pair<String, () -> Unit>>) {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(16), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(0xF2202024.toInt())
             }
-            if (pendingReturn) return
-            if (drawerView.searching) drawerView.setSearch(false, imm())
-            if (::searchBar.isInitialized && searchBar.isShown()) searchBar.hide()
-            popup.dismiss()
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(8))
+            addView(ImageView(this@MainActivity).apply { setImageBitmap(icon) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            addView(TextView(this@MainActivity).apply {
+                text = heading
+                textSize = 18f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12), 0, 0, 0)
+            })
+        }
+        card.addView(head)
+        for ((label, action) in actions) {
+            card.addView(TextView(this).apply {
+                text = label
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setOnClickListener {
+                    d.dismiss()
+                    action()
+                }
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        val wrap = FrameLayout(this).apply {
+            setPadding(dp(12), 0, dp(12), dp(24))
+            addView(card, MATCH, WRAP)
+        }
+        d.setContentView(wrap)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(MATCH, WRAP)
+            setDimAmount(0.4f)
+            setWindowAnimations(android.R.style.Animation_InputMethod)
+        }
+        d.show()
+    }
+
+    private fun addTo(list: MutableList<String>, key: String, max: Int, name: String) {
+        if (key in list) {
+            Toast.makeText(this, "Already in $name", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (list.size >= max) {
+            Toast.makeText(this, "$name is full", Toast.LENGTH_SHORT).show()
+            return
+        }
+        list.add(key)
+        save()
+        Toast.makeText(this, "Added to $name", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------- app open animation ----------
+    private fun launch(view: View, item: AppItem) {
+        if (pendingReturn) return
+        try {
+            val s = getSharedPreferences("settings", MODE_PRIVATE)
+            val ms = s.getInt("anim_ms", 300).toLong()
+            val custom = s.getBoolean("custom_anim", true)
+            iconBlurOn = s.getBoolean("icon_blur", true)
 
             val loc = IntArray(2)
             val rl = IntArray(2)
@@ -988,143 +660,71 @@ class MainActivity : ComponentActivity(), HomeCallbacks, GestureRoot.Host {
             root.getLocationInWindow(rl)
             val l = (loc[0] - rl[0]).toFloat()
             val t = (loc[1] - rl[1]).toFloat()
-            stage.pivotX = l + view.width / 2f
-            stage.pivotY = t + view.height / 2f
+            pivX = l + view.width / 2f
+            pivY = t + view.height / 2f
+            stage.pivotX = pivX
+            stage.pivotY = pivY
             pendingReturn = true
 
-            if (customAnim) {
-                val col = avgColor(item.icon)
-                originFromHome = isInHome(view)
-                originRect = RectF(l, t, l + view.width, t + view.height)
-                originColor = col
-                originIcon = item.icon
-                overlay.prepare(l, t, l + view.width, t + view.height, col, item.icon)
+            if (custom) {
+                overlay.prepare(l, t, l + view.width, t + view.height, avgColor(item.icon), item.icon)
                 overlay.visibility = View.VISIBLE
-                animateLaunch(1f, animMs) { startApp(item) }
+                animateLaunch(1f, ms) { startApp(item, true, null) }
             } else {
-                startApp(item)
+                startApp(item, false, view)
+                animateLaunch(1f, ms)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "launch", e)
             resetLaunch()
         }
     }
 
-    private fun startApp(item: AppItem) {
+    private fun startApp(item: AppItem, custom: Boolean, src: View?) {
         try {
-            drawerView.setSearch(false, imm())
-            val opts = ActivityOptions.makeCustomAnimation(this, 0, 0)
+            val opts = if (custom || src == null)
+                ActivityOptions.makeCustomAnimation(this, 0, 0)
+            else
+                ActivityOptions.makeScaleUpAnimation(src, 0, 0, src.width, src.height)
             startActivity(item.intent, opts.toBundle())
-            folderView.closeInstant()
-            val token = Any()
-            launchToken = token
             stage.postDelayed({
-                if (launchToken === token && pendingReturn) resetLaunch()
-            }, LAUNCH_RESET_MS)
+                if (pendingReturn && stage.hasWindowFocus()) resetLaunch()
+            }, 4000)
         } catch (e: Exception) {
-            Log.e(TAG, "startApp", e)
             resetLaunch()
         }
     }
 
     private fun resetLaunch() {
-        try {
-            pendingReturn = false
-            launchAnim?.cancel()
-            applyDepth(0f)
-            overlay.t = 0f
-            overlay.visibility = View.GONE
-            stage.setLayerType(View.LAYER_TYPE_NONE, null)
-            applyIconBlur(0f)
-        } catch (e: Exception) {
-            Log.e(TAG, "resetLaunch", e)
-        }
+        pendingReturn = false
+        launchAnim?.cancel()
+        applyDepth(0f)
+        overlay.t = 0f
+        overlay.visibility = View.GONE
+        stage.setLayerType(View.LAYER_TYPE_NONE, null)
     }
 
-    private fun playCloseAnim() {
-        try {
-            if (!closeAnimOn) {
-                stage.alpha = 1f
-                stage.scaleX = 1f
-                stage.scaleY = 1f
-                overlay.visibility = View.GONE
-                originRect = null
-                originFromHome = false
-                return
-            }
-            closeAnimator?.cancel()
-            val icon = originIcon ?: run {
-                stage.alpha = 1f
-                return
-            }
-            val rect = if (originFromHome) originRect else null
-            if (rect != null) {
-                overlay.prepare(rect.left, rect.top, rect.right, rect.bottom, originColor, icon)
-            } else {
-                overlay.prepareNotch(originColor, icon)
-            }
-            overlay.visibility = View.VISIBLE
-            overlay.t = 1f
-            stage.alpha = 0f
-            stage.scaleX = 1f
-            stage.scaleY = 1f
-            val duration = if (rect != null) closeMs else notchCloseMs
-            val interp = if (rect != null) emphasized else notchInterp
-            val a = ValueAnimator.ofFloat(1f, 0f)
-            a.duration = duration
-            a.interpolator = interp
-            a.addUpdateListener {
-                val v = it.animatedValue as Float
-                overlay.t = v
-                stage.alpha = 1f - v
-                if (rect != null) applyIconBlur(v)
-            }
-            a.addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    overlay.t = 0f
-                    overlay.visibility = View.GONE
-                    stage.alpha = 1f
-                    stage.scaleX = 1f
-                    stage.scaleY = 1f
-                    originRect = null
-                    originFromHome = false
-                }
-            })
-            closeAnimator = a
-            a.start()
-        } catch (e: Exception) {
-            Log.e(TAG, "closeAnim", e)
-        }
-    }
-
-    private fun applyDepth(d: Float) {
-        depth = d
-        val c = d.coerceIn(0f, 1f)
-        val s = 1f + 0.22f * c
-        stage.scaleX = s
-        stage.scaleY = s
-        stage.alpha = (1f - 0.55f * c * c).coerceIn(0f, 1f)
-    }
-
-    private fun animateLaunch(to: Float, duration: Long, onEnd: () -> Unit) {
+    private fun animateLaunch(to: Float, duration: Long, onEnd: (() -> Unit)? = null) {
         launchAnim?.cancel()
         stage.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         val a = ValueAnimator.ofFloat(depth, to)
         a.duration = duration
-        a.interpolator = OvershootInterpolator(0.6f)
+        a.interpolator = emphasized
         a.addUpdateListener {
             val v = it.animatedValue as Float
             applyDepth(v)
             overlay.t = v
-            applyIconBlur(v)
         }
         a.addListener(object : AnimatorListenerAdapter() {
             private var cancelled = false
-            override fun onAnimationCancel(animation: Animator) { cancelled = true }
+
+            override fun onAnimationCancel(animation: Animator) {
+                cancelled = true
+            }
+
             override fun onAnimationEnd(animation: Animator) {
                 if (!cancelled) {
                     stage.setLayerType(View.LAYER_TYPE_NONE, null)
-                    onEnd()
+                    onEnd?.invoke()
                 }
             }
         })
@@ -1135,117 +735,197 @@ class MainActivity : ComponentActivity(), HomeCallbacks, GestureRoot.Host {
     private fun avgColor(b: Bitmap): Int =
         Bitmap.createScaledBitmap(b, 1, 1, true).getPixel(0, 0) or 0xFF000000.toInt()
 
-    // ---------------- Apps, prefs, persist ----------------
+    override fun onResume() {
+        super.onResume()
+        if (pendingReturn) resetLaunch()
+    }
 
-    private fun currentPack(): String =
-        getSharedPreferences("settings", MODE_PRIVATE).getString("icon_pack", "") ?: ""
-
-    private fun loadApps() {
-        repo.scan { apps ->
-            runOnUiThread {
-                try {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    applyApps(apps)
-                    appsLoaded = true
-                    loadedPack = currentPack()
-                } catch (e: Exception) {
-                    Log.e(TAG, "appsUi", e)
-                }
+    // depth: zoom + fade + sirf icons par blur + wallpaper parallax
+    private fun applyDepth(d: Float) {
+        depth = d
+        val s = 1f + 0.12f * d
+        stage.scaleX = s
+        stage.scaleY = s
+        stage.alpha = (1f - 0.5f * d).coerceIn(0f, 1f)
+        applyParallax(d)
+        if (Build.VERSION.SDK_INT >= 31 && iconBlurOn) {
+            val step = (d.coerceIn(0f, 1f) * 8f + 0.5f).toInt()
+            if (step != lastIconBlur) {
+                lastIconBlur = step
+                setIconBlur(step)
             }
         }
     }
 
-    private fun applyApps(apps: List<AppItem>) {
-        allApps = apps
-        drawerView.submitApps(apps)
-        categoryDrawer?.submitApps(apps)
-        if (::searchBar.isInitialized) searchBar.submitApps(apps)
-        onPagesChanged()
-    }
-
-    private fun applyClock() {
-        val on = prefs.getBoolean("clock", true)
-        home.clock.visibility = if (on) View.VISIBLE else View.GONE
-        home.date.visibility = if (on) View.VISIBLE else View.GONE
-    }
-
-    private fun applyIconStyle() {
-        try {
-            val s = readIconStyle(this)
-            drawerView.setStyle(s)
-            categoryDrawer?.applyStyle(s)
-            home.setDockIconDp(dockIconDp())
-            for (a in home.pageAdapters) a.applyStyle(s.copy(labels = false))
-            home.dockAdapter.applyStyle(s.copy(sizeDp = dockIconDp(), labels = false))
-        } catch (e: Exception) {
-            Log.e(TAG, "iconStyle", e)
+    @TargetApi(31)
+    private fun setIconBlur(step: Int) {
+        val fx = if (step == 0) null else {
+            val r = iconBlurMax * step / 8f
+            RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP)
         }
+        homeGrid.setRenderEffect(fx)
+        dock.setRenderEffect(fx)
+        drawerList.setRenderEffect(fx)
     }
 
-    private fun applyDockStyle() {
-        try {
-            val sp = getSharedPreferences("settings", MODE_PRIVATE)
-            val size = sp.getInt("dock_size", 1)
-            val pos = sp.getInt("dock_pos", 0)
-            val pad = when (size) { 0 -> 4; 2 -> 10; else -> 6 }
-            home.dock.setPadding(dp(pad), dp(pad), dp(pad), dp(pad))
-            val bottomMargin = if (pos == 1) dp(40) else dp(14)
-            home.dockHolder.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                setMargins(dp(14), 0, dp(14), bottomMargin)
+    // ---------- drawer gesture ----------
+    private fun dist() = maxOf(1f, root.height * 0.5f)
+
+    override fun canStartDrag(dy: Float): Boolean =
+        if (progress > 0.5f) dy > 0 && !drawerList.canScrollVertically(-1) else dy < 0
+
+    override fun onDragStart() {
+        anim?.cancel()
+        dragBase = progress
+        setLayers(true)
+    }
+
+    override fun onDrag(dy: Float) {
+        setProgress((dragBase - dy / dist()).coerceIn(0f, 1f))
+    }
+
+    override fun onDragEnd(vy: Float) {
+        val v = -vy / dist()
+        val open = when {
+            v > 0.6f -> true
+            v < -0.6f -> false
+            else -> progress > 0.5f
+        }
+        animateProgress(if (open) 1f else 0f, v)
+    }
+
+    private fun animateProgress(target: Float, velocity: Float) {
+        anim?.cancel()
+        setLayers(true)
+        val a = SpringAnimation(FloatValueHolder(progress))
+        a.spring = SpringForce(target).setStiffness(380f).setDampingRatio(0.92f)
+        a.setStartVelocity(velocity)
+        a.setMinimumVisibleChange(1f / 256f)
+        a.addUpdateListener { _, value, _ -> setProgress(value.coerceIn(0f, 1f)) }
+        a.addEndListener { _, canceled, _, _ ->
+            if (!canceled) {
+                setProgress(target)
+                setLayers(false)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "dockStyle", e)
+        }
+        anim = a
+        a.start()
+    }
+
+    private fun setProgress(p: Float) {
+        progress = p
+        val h = root.height.toFloat()
+        drawer.alpha = p
+        drawer.translationY = (1f - p) * 0.25f * h
+        home.alpha = 1f - p
+        val s = 1f - 0.08f * p
+        home.scaleX = s
+        home.scaleY = s
+        applyParallax(p)
+        val dv = if (p > 0.001f) View.VISIBLE else View.INVISIBLE
+        if (drawer.visibility != dv) drawer.visibility = dv
+        val hv = if (p > 0.999f) View.INVISIBLE else View.VISIBLE
+        if (home.visibility != hv) home.visibility = hv
+        if (p < 0.001f && searching) setSearchMode(false)
+    }
+
+    private fun setLayers(on: Boolean) {
+        val t = if (on) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        home.setLayerType(t, null)
+        drawer.setLayerType(t, null)
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (pendingReturn) {
+            resetLaunch()
+        } else if (searching) {
+            setSearchMode(false)
+        } else if (progress > 0.5f) {
+            animateProgress(0f, 0f)
         }
     }
 
-    private fun dockIconDp(): Int = when (getSharedPreferences("settings", MODE_PRIVATE).getInt("dock_size", 1)) {
-        0 -> 44
-        2 -> 72
-        else -> 58
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (pendingReturn && launchAnim?.isRunning == true) resetLaunch()
+        if (progress > 0.01f) animateProgress(0f, 0f)
     }
 
-    private fun loadPageCount(): Int = prefs.getInt("home_pages", 1).coerceIn(1, MAX_PAGES)
+    override fun onDestroy() {
+        super.onDestroy()
+        bg.shutdownNow()
+    }
+}
 
-    private fun loadSlots() {
-        val h = (prefs.getString("home", "") ?: "").split("|")
-        for (i in home.homeSlots.indices) home.homeSlots[i] = h.getOrNull(i)?.takeIf { it.isNotEmpty() }
-        val d = (prefs.getString("dock", "") ?: "").split("|")
-        for (i in home.dockSlots.indices) home.dockSlots[i] = d.getOrNull(i)?.takeIf { it.isNotEmpty() }
+class AppAdapter(
+    private val showLabel: Boolean,
+    private val onClick: (View, AppItem) -> Unit,
+    private val onLong: (AppItem) -> Unit
+) : RecyclerView.Adapter<AppAdapter.VH>() {
+
+    private var items: List<AppItem> = emptyList()
+
+    init { setHasStableIds(true) }
+
+    fun submit(list: List<AppItem>) {
+        items = list
+        notifyDataSetChanged()
     }
 
-    private fun loadFolders() {
-        try {
-            folders.clear()
-            (prefs.getString("folders", "") ?: "").split("\n").filter { it.isNotEmpty() }.forEach { line ->
-                val p = line.split("\t")
-                if (p.size < 3) return@forEach
-                folders[p[0]] = Folder(p[1], p[2].split("|").filter { it.isNotEmpty() }.toMutableList())
+    class VH(val root: LinearLayout, val icon: ImageView, val label: TextView) :
+        RecyclerView.ViewHolder(root)
+
+    override fun getItemId(position: Int) = items[position].key.hashCode().toLong()
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val ctx = parent.context
+        val d = ctx.resources.displayMetrics.density
+        val icon = ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams((56 * d).toInt(), (56 * d).toInt())
+        }
+        val label = TextView(ctx).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 11f
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            maxLines = 1
+            gravity = Gravity.CENTER
+            setPadding(0, (6 * d).toInt(), 0, 0)
+            visibility = if (showLabel) View.VISIBLE else View.GONE
+        }
+        val vPad = if (showLabel) 12 else 8
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, (vPad * d).toInt(), 0, (vPad * d).toInt())
+            layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+            addView(icon)
+            addView(label)
+        }
+        return VH(root, icon, label)
+    }
+
+    override fun onBindViewHolder(h: VH, position: Int) {
+        val item = items[position]
+        h.icon.setImageBitmap(item.icon)
+        h.label.text = item.label
+        h.root.setOnClickListener { onClick(h.icon, item) }
+        h.root.setOnLongClickListener {
+            onLong(item)
+            true
+        }
+        h.root.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN ->
+                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                        .setInterpolator(OvershootInterpolator(2f)).start()
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "loadFolders", e)
+            false
         }
     }
 
-    private fun persist() {
-        try {
-            val foldersText = folders.entries.joinToString("\n") {
-                it.key + "\t" + it.value.name + "\t" + it.value.keys.joinToString("|")
-            }
-            prefs.edit()
-                .putString("home", home.homeSlots.joinToString("|") { it ?: "" })
-                .putString("dock", home.dockSlots.joinToString("|") { it ?: "" })
-                .putString("folders", foldersText)
-                .putInt("home_pages", home.pageCount)
-                .apply()
-        } catch (e: Exception) {
-            Log.e(TAG, "persist", e)
-        }
-    }
-
-    companion object {
-        private const val HOST_ID = 1024
-        private const val REQ_BIND = 11
-        private const val REQ_CONFIG = 12
-        private const val POPUP_MS = 260L
-    }
+    override fun getItemCount() = items.size
 }
