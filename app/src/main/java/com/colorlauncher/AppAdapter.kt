@@ -21,7 +21,7 @@ private const val AA_WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 class AppAdapter(
     private val showLabel: Boolean,
     private val onClick: (View, AppItem) -> Unit,
-    private val onLong: ((AppItem) -> Unit)?
+    private var onLong: ((AppItem) -> Unit)?
 ) : RecyclerView.Adapter<AppAdapter.VH>() {
 
     private var items: List<AppItem?> = emptyList()
@@ -33,6 +33,11 @@ class AppAdapter(
 
     class VH(val root: LinearLayout, val icon: ImageView, val label: TextView) :
         RecyclerView.ViewHolder(root)
+
+    /** Long-press listener baad mein set karne ke liye (DrawerView / MainActivity). */
+    fun setLongClick(l: (AppItem) -> Unit) {
+        onLong = l
+    }
 
     fun submit(list: List<AppItem?>) {
         items = list.toList()
