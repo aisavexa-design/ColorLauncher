@@ -130,6 +130,7 @@ class MainActivity : Activity(), GestureRoot.Host {
 
     private var dragBase = 0f
     private var pendingReturn = false
+    private var returnedFromApp = false
     private var pivX = 0f
     private var pivY = 0f
 
@@ -580,10 +581,20 @@ class MainActivity : Activity(), GestureRoot.Host {
     private fun avgColor(b: Bitmap): Int =
         Bitmap.createScaledBitmap(b, 1, 1, true).getPixel(0, 0) or 0xFF000000.toInt()
 
-    override fun onResume() {
+            override fun onStop() {
+        super.onStop()
+        if (pendingReturn) returnedFromApp = true
+    }
+        override fun onResume() {
         super.onResume()
         applyPrefs()
-        if (pendingReturn) resetLaunch()
+        val s = getSharedPreferences("settings", MODE_PRIVATE)
+        if (s.getBoolean("close_anim", true) && (pendingReturn || returnedFromApp)) {
+            returnedFromApp = false
+            resetLaunch()
+        } else if (pendingReturn) {
+            resetLaunch()
+        }
     }
 
     private fun applyDepth(d: Float) {
