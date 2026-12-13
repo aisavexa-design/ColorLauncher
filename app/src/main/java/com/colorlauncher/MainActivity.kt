@@ -277,7 +277,7 @@ class MainActivity : Activity(), GestureRoot.Host {
         drawerView.setStyle(IconStyle(size, shape, true, gapH, gapV))
     }
 
-        private fun loadWallpaper() {
+            private fun loadWallpaper() {
         try {
             val wm = WallpaperManager.getInstance(this)
             val d = wm.drawable
@@ -286,10 +286,12 @@ class MainActivity : Activity(), GestureRoot.Host {
                 return
             }
             wallpaperView.setImageDrawable(d)
+            wallpaperView.visibility = View.VISIBLE
         } catch (e: Exception) {
             Toast.makeText(this, "Wallpaper error: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
         }
     }
+        
 
     private fun setupWindow() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
